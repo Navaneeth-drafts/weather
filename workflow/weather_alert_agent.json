@@ -1,0 +1,562 @@
+{
+  "name": "Weather Alert Agent — Intelligent Automation System",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger-001",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.openweathermap.org/data/2.5/weather",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "London"
+            },
+            {
+              "name": "appid",
+              "value": "={{$env.OWM_API_KEY}}"
+            },
+            {
+              "name": "units",
+              "value": "metric"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "http-request-002",
+      "name": "Fetch Weather Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        80,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "duplicateItem": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "set-city",
+              "name": "city",
+              "value": "={{ $json.name }}",
+              "type": "string"
+            },
+            {
+              "id": "set-temp",
+              "name": "temp",
+              "value": "={{ $json.main.temp }}",
+              "type": "number"
+            },
+            {
+              "id": "set-humidity",
+              "name": "humidity",
+              "value": "={{ $json.main.humidity }}",
+              "type": "number"
+            },
+            {
+              "id": "set-wind",
+              "name": "wind",
+              "value": "={{ $json.wind.speed }}",
+              "type": "number"
+            },
+            {
+              "id": "set-description",
+              "name": "description",
+              "value": "={{ $json.weather[0].description }}",
+              "type": "string"
+            },
+            {
+              "id": "set-timestamp",
+              "name": "timestamp",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-node-003",
+      "name": "Extract Weather Params",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        360,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "agent": "conversationalAgent",
+        "promptType": "define",
+        "text": "Analyse the following weather data and classify severity:\n\n{{ JSON.stringify($json) }}",
+        "options": {
+          "systemMessage": "You are a weather safety analyst. You will receive current weather data as JSON.\nAnalyse the data and classify the severity level as exactly one of: INFO, WARNING, or CRITICAL.\nUse these rules:\n- INFO: Normal conditions, no hazard.\n- WARNING: Significant rain, humidity > 85%, wind > 10 m/s, or temperature < 5°C or > 38°C.\n- CRITICAL: Thunderstorm, tornado, blizzard, wind > 20 m/s, or extreme heat > 42°C.\nRespond ONLY with valid JSON in this exact format, no extra text:\n{ \"severity\": \"INFO\", \"message\": \"Brief human-readable advisory under 30 words.\" }"
+        }
+      },
+      "id": "ai-agent-004",
+      "name": "AI Weather Analyst",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        640,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o-mini",
+        "options": {
+          "temperature": 0.1
+        }
+      },
+      "id": "openai-chat-model-005",
+      "name": "OpenAI Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1,
+      "position": [
+        640,
+        500
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "openai-cred",
+          "name": "OpenAI API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse the AI Agent response to extract severity and message\nconst raw = $input.first().json.output || $input.first().json.text || \"\";\n\n// Extract JSON object from the response (handles any surrounding text)\nconst jsonMatch = raw.match(/\\{[\\s\\S]*\\}/);\n\nif (!jsonMatch) {\n  throw new Error('AI response did not contain valid JSON. Raw output: ' + raw);\n}\n\nconst parsed = JSON.parse(jsonMatch[0]);\n\n// Validate required fields\nif (!['INFO', 'WARNING', 'CRITICAL'].includes(parsed.severity)) {\n  throw new Error('Invalid severity level: ' + parsed.severity);\n}\n\n// Carry forward weather data from previous nodes\nconst weatherData = $('Extract Weather Params').first().json;\n\nreturn [{\n  json: {\n    severity: parsed.severity,\n    alertMessage: parsed.message,\n    city: weatherData.city,\n    temp: weatherData.temp,\n    humidity: weatherData.humidity,\n    wind: weatherData.wind,\n    description: weatherData.description,\n    timestamp: weatherData.timestamp\n  }\n}];"
+      },
+      "id": "code-node-006",
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "rules": [
+            {
+              "outputKey": "CRITICAL",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "switch-critical",
+                    "leftValue": "={{ $json.severity }}",
+                    "rightValue": "CRITICAL",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true
+            },
+            {
+              "outputKey": "WARNING",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "switch-warning",
+                    "leftValue": "={{ $json.severity }}",
+                    "rightValue": "WARNING",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true
+            },
+            {
+              "outputKey": "INFO",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "switch-info",
+                    "leftValue": "={{ $json.severity }}",
+                    "rightValue": "INFO",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true
+            }
+          ],
+          "fallbackOutput": {
+            "outputKey": "INFO"
+          }
+        },
+        "options": {}
+      },
+      "id": "switch-node-007",
+      "name": "Route by Severity",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $env.ALERT_EMAIL }}",
+        "subject": "=[{{ $json.severity }}] ⚠️ Weather Alert — {{ $json.city }}",
+        "emailType": "html",
+        "message": "=<div style=\"font-family: 'Segoe UI', Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #1a1a2e; color: #eaeaea; border-radius: 12px; overflow: hidden;\">\n  <div style=\"background: {{ $json.severity === 'CRITICAL' ? 'linear-gradient(135deg, #e74c3c, #c0392b)' : 'linear-gradient(135deg, #f39c12, #e67e22)' }}; padding: 24px 32px;\">\n    <h1 style=\"margin: 0; font-size: 22px; color: #fff;\">🌩️ Weather Alert — {{ $json.severity }}</h1>\n    <p style=\"margin: 8px 0 0; color: rgba(255,255,255,0.85); font-size: 14px;\">{{ $json.city }} • {{ $json.timestamp }}</p>\n  </div>\n  <div style=\"padding: 24px 32px;\">\n    <p style=\"font-size: 16px; line-height: 1.6; color: #f0f0f0;\">{{ $json.alertMessage }}</p>\n    <table style=\"width: 100%; border-collapse: collapse; margin-top: 16px;\">\n      <tr style=\"border-bottom: 1px solid #2d2d44;\">\n        <td style=\"padding: 10px 0; color: #888;\">🌡️ Temperature</td>\n        <td style=\"padding: 10px 0; text-align: right; font-weight: 600;\">{{ $json.temp }} °C</td>\n      </tr>\n      <tr style=\"border-bottom: 1px solid #2d2d44;\">\n        <td style=\"padding: 10px 0; color: #888;\">💧 Humidity</td>\n        <td style=\"padding: 10px 0; text-align: right; font-weight: 600;\">{{ $json.humidity }} %</td>\n      </tr>\n      <tr style=\"border-bottom: 1px solid #2d2d44;\">\n        <td style=\"padding: 10px 0; color: #888;\">💨 Wind Speed</td>\n        <td style=\"padding: 10px 0; text-align: right; font-weight: 600;\">{{ $json.wind }} m/s</td>\n      </tr>\n      <tr>\n        <td style=\"padding: 10px 0; color: #888;\">☁️ Condition</td>\n        <td style=\"padding: 10px 0; text-align: right; font-weight: 600;\">{{ $json.description }}</td>\n      </tr>\n    </table>\n  </div>\n  <div style=\"padding: 16px 32px; background: #16162b; text-align: center; font-size: 12px; color: #666;\">\n    Weather Alert Agent — Powered by n8n + GPT-4o-mini\n  </div>\n</div>",
+        "options": {}
+      },
+      "id": "gmail-critical-008a",
+      "name": "Gmail Alert (CRITICAL)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1520,
+        80
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "gmail-cred",
+          "name": "Gmail OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "=🚨 *{{ $json.severity }} WEATHER ALERT* 🚨\n\n📍 *City:* {{ $json.city }}\n🕐 *Time:* {{ $json.timestamp }}\n\n⚠️ {{ $json.alertMessage }}\n\n🌡️ Temp: {{ $json.temp }}°C\n💧 Humidity: {{ $json.humidity }}%\n💨 Wind: {{ $json.wind }} m/s\n☁️ Condition: {{ $json.description }}\n\n_Sent by Weather Alert Agent_",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "telegram-critical-008b",
+      "name": "Telegram Alert (CRITICAL)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1520,
+        300
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegram-cred",
+          "name": "Telegram Bot API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK }}",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "text",
+              "value": "=🚨 *{{ $json.severity }}* — Weather Alert for *{{ $json.city }}*\n\n{{ $json.alertMessage }}\n\n• Temp: {{ $json.temp }}°C | Humidity: {{ $json.humidity }}% | Wind: {{ $json.wind }} m/s\n• Condition: {{ $json.description }}\n• Time: {{ $json.timestamp }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "slack-critical-008c",
+      "name": "Slack Alert (CRITICAL)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1520,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $env.ALERT_EMAIL }}",
+        "subject": "=[{{ $json.severity }}] ⚠️ Weather Alert — {{ $json.city }}",
+        "emailType": "html",
+        "message": "=<div style=\"font-family: 'Segoe UI', Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #1a1a2e; color: #eaeaea; border-radius: 12px; overflow: hidden;\">\n  <div style=\"background: linear-gradient(135deg, #f39c12, #e67e22); padding: 24px 32px;\">\n    <h1 style=\"margin: 0; font-size: 22px; color: #fff;\">⚠️ Weather Alert — {{ $json.severity }}</h1>\n    <p style=\"margin: 8px 0 0; color: rgba(255,255,255,0.85); font-size: 14px;\">{{ $json.city }} • {{ $json.timestamp }}</p>\n  </div>\n  <div style=\"padding: 24px 32px;\">\n    <p style=\"font-size: 16px; line-height: 1.6; color: #f0f0f0;\">{{ $json.alertMessage }}</p>\n    <table style=\"width: 100%; border-collapse: collapse; margin-top: 16px;\">\n      <tr style=\"border-bottom: 1px solid #2d2d44;\">\n        <td style=\"padding: 10px 0; color: #888;\">🌡️ Temperature</td>\n        <td style=\"padding: 10px 0; text-align: right; font-weight: 600;\">{{ $json.temp }} °C</td>\n      </tr>\n      <tr style=\"border-bottom: 1px solid #2d2d44;\">\n        <td style=\"padding: 10px 0; color: #888;\">💧 Humidity</td>\n        <td style=\"padding: 10px 0; text-align: right; font-weight: 600;\">{{ $json.humidity }} %</td>\n      </tr>\n      <tr style=\"border-bottom: 1px solid #2d2d44;\">\n        <td style=\"padding: 10px 0; color: #888;\">💨 Wind Speed</td>\n        <td style=\"padding: 10px 0; text-align: right; font-weight: 600;\">{{ $json.wind }} m/s</td>\n      </tr>\n      <tr>\n        <td style=\"padding: 10px 0; color: #888;\">☁️ Condition</td>\n        <td style=\"padding: 10px 0; text-align: right; font-weight: 600;\">{{ $json.description }}</td>\n      </tr>\n    </table>\n  </div>\n  <div style=\"padding: 16px 32px; background: #16162b; text-align: center; font-size: 12px; color: #666;\">\n    Weather Alert Agent — Powered by n8n + GPT-4o-mini\n  </div>\n</div>",
+        "options": {}
+      },
+      "id": "gmail-warning-009a",
+      "name": "Gmail Alert (WARNING)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1520,
+        780
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "gmail-cred",
+          "name": "Gmail OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "=⚠️ *{{ $json.severity }} WEATHER ALERT* ⚠️\n\n📍 *City:* {{ $json.city }}\n🕐 *Time:* {{ $json.timestamp }}\n\n{{ $json.alertMessage }}\n\n🌡️ Temp: {{ $json.temp }}°C\n💧 Humidity: {{ $json.humidity }}%\n💨 Wind: {{ $json.wind }} m/s\n☁️ Condition: {{ $json.description }}\n\n_Sent by Weather Alert Agent_",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "telegram-warning-009b",
+      "name": "Telegram Alert (WARNING)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1520,
+        1000
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegram-cred",
+          "name": "Telegram Bot API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "baseId": {
+          "__rl": true,
+          "value": "={{ $env.AIRTABLE_BASE_ID }}",
+          "mode": "id"
+        },
+        "tableId": {
+          "__rl": true,
+          "value": "WeatherAlerts",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "City": "={{ $json.city }}",
+            "Timestamp": "={{ $json.timestamp }}",
+            "Temperature": "={{ $json.temp }}",
+            "Humidity": "={{ $json.humidity }}",
+            "Wind Speed": "={{ $json.wind }}",
+            "Description": "={{ $json.description }}",
+            "Severity": "={{ $json.severity }}",
+            "Alert Message": "={{ $json.alertMessage }}",
+            "Channels": "={{ $json.severity === 'CRITICAL' ? 'Gmail, Telegram, Slack' : $json.severity === 'WARNING' ? 'Gmail, Telegram' : 'None (Log Only)' }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "airtable-log-010",
+      "name": "Log to Airtable",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        1840,
+        300
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "airtable-cred",
+          "name": "Airtable Personal Access Token"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Fetch Weather Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Weather Data": {
+      "main": [
+        [
+          {
+            "node": "Extract Weather Params",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Weather Params": {
+      "main": [
+        [
+          {
+            "node": "AI Weather Analyst",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Weather Analyst": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Weather Analyst",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Response": {
+      "main": [
+        [
+          {
+            "node": "Route by Severity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Severity": {
+      "main": [
+        [
+          {
+            "node": "Gmail Alert (CRITICAL)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Telegram Alert (CRITICAL)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Slack Alert (CRITICAL)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log to Airtable",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gmail Alert (WARNING)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Telegram Alert (WARNING)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log to Airtable",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log to Airtable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "weather",
+      "id": "tag-weather-001"
+    },
+    {
+      "name": "ai-agent",
+      "id": "tag-ai-agent-002"
+    },
+    {
+      "name": "automation",
+      "id": "tag-automation-003"
+    }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2025-07-15T10:00:00.000Z",
+  "versionId": "v1.0.0"
+}
